@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Контурная карта</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: Inter, system-ui, sans-serif; }
+    .map-wrap { position:relative; display:inline-block; line-height:0; max-width:100%; }
+    .map-wrap img { max-width:100%; height:auto; display:block; }
+    .pin { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:5; }
+    .drag { touch-action:none; user-select:none; cursor:grab; }
+    .drag:active { cursor:grabbing; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen">
+<header class="bg-indigo-700 text-white shadow">
+  <div class="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+    <h1 class="font-bold text-xl">🗺️ Контурная карта</h1>
+    <nav class="flex gap-2">
+      <button onclick="show('student')" class="px-4 py-2 rounded-lg bg-indigo-800">Ученик</button>
+      <button onclick="show('teacher')" class="px-4 py-2 rounded-lg bg-indigo-600">Учитель</button>
+    </nav>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto p-4">
+  <section id="student" class="space-y-5"></section>
+  <section id="teacher" class="hidden space-y-5"></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { assignment:null, answers:[], index:0, started:0, timer:null, left:0, password:"" };
+
+function show(tab) {
+  $("student").classList.toggle("hidden", tab !== "student");
+  $("teacher").classList.toggle("hidden", tab !== "teacher");
+  if (tab === "student") renderStudentHome();
+  else renderTeacherLogin();
+}
+
+function card(inner) {
+  return `<div class="bg-white rounded-2xl shadow p-6">${inner}</div>`;
+}
+
+function renderStudentHome() {
+  $("student").innerHTML = card(`
+    <div class="max-w-xl mx-auto text-center space-y-3">
+      <h2 class="text-2xl font-bold">Выполнение задания</h2>
+      <p class="text-slate-500">Если у вас есть ссылка учителя, откройте её. Задание загрузится автоматически.</p>
+      <button onclick="loadTaskFromUrl()" class="bg-emerald-600 text-white font-bold px-5 py-3 rounded-xl">Загрузить задание по этой ссылке</button>
+      <p id="student-msg" class="text-sm text-slate-500"></p>
+    </div>
+  `);
+  loadTaskFromUrl();
+}
+
+async function loadTaskFromUrl() {
+  const parts = location.pathname.split("/");
+  const token = parts[1] === "task" ? parts[2] : "";
+  if (!token) {
+    $("student-msg").textContent = "Откройте ссылку вида /task/XXXXXXXX";
+    return;
+  }
+  const r = await fetch("/api/assignments/" + encodeURIComponent(token));
+  const data = await r.json();
+  if (!r.ok) { $("student-msg").textContent = data.error || "Задание не найдено"; return; }
+  state.assignment = {...data, token};
+  renderStudentForm();
+}
+
+function renderStudentForm() {
+  const a = state.assignment;
+  $("student").innerHTML = card(`
+    <div class="max-w-xl mx-auto">
+      <h2 class="text-2xl font-bold mb-1">${esc(a.title)}</h2>
+      <p class="text-slate-500 mb-5">Заполните данные ученика перед началом.</p>
+      <div class="grid gap-3">
+        <input id="fn" class="border rounded-xl px-4 py-3" placeholder="Имя">
+        <input id="ln" class="border rounded-xl px-4 py-3" placeholder="Фамилия">
+        <input id="em" type="email" class="border rounded-xl px-4 py-3" placeholder="Email">
+        <input id="cl" class="border rounded-xl px-4 py-3" placeholder="Класс, например 8А">
+        <button onclick="startTask()" class="bg-emerald-600 text-white font-bold px-5 py-3 rounded-xl">Начать выполнение</button>
+      </div>
+    </div>
+  `);
+}
+
+function startTask() {
+  if (!$("fn").value.trim() || !$("ln").value.trim() || !$("em").value.trim() || !$("cl").value.trim())
+    return alert("Заполните все поля.");
+  state._fn=$("fn").value.trim();
+  state._ln=$("ln").value.trim();
+  state._em=$("em").value.trim();
+  state._cl=$("cl").value.trim();
+  state.answers=[]; state.index=0; state.started=Date.now();
+  state.left=state.assignment.timeLimit*60;
+  renderGame();
+  state.timer=setInterval(() => {
+    state.left--;
+    updateTimer();
+    if (state.left <= 0) finishTask();
+  },1000);
+}
+
+function updateTimer() {
+  const el=$("timer");
+  if (!el) return;
+  const m=String(Math.floor(state.left/60)).padStart(2,"0");
+  const s=String(state.left%60).padStart(2,"0");
+  el.textContent=m+":"+s;
+}
+
+function renderGame() {
+  const a=state.assignment, l=a.labels[state.index];
+  $("student").innerHTML=card(`
+    <div class="flex justify-between items-center border-b pb-4 mb-4">
+      <div><b>${esc($("fn")?.value || "")} ${esc($("ln")?.value || "")}</b></div>
+      <div class="bg-amber-100 text-amber-800 font-bold px-4 py-2 rounded-full">⏳ <span id="timer"></span></div>
+    </div>
+    <div class="text-center mb-3 text-slate-500">Перетащите метку «<b>${esc(l.text)}</b>» на карту</div>
+    <div class="flex justify-center">
+      <div id="map" class="map-wrap border rounded-xl overflow-hidden bg-slate-50">
+        <img src="${a.mapData}" alt="Карта">
+        <div id="drag" class="drag pin bg-indigo-600 text-white font-semibold px-3 py-2 rounded-lg shadow" style="left:50%;top:8%">${esc(l.text)}</div>
+      </div>
+    </div>
+    <div class="text-center mt-4"><button onclick="submitStep()" class="bg-emerald-600 text-white font-bold px-8 py-3 rounded-xl">ГОТОВО ➜</button></div>
+  `);
+  updateTimer();
+  makeDrag($("drag"), $("map"));
+}
+
+function makeDrag(el, container) {
+  let dragging=false;
+  el.onpointerdown=e=>{
+    dragging=true; el.setPointerCapture(e.pointerId);
+  };
+  el.onpointermove=e=>{
+    if(!dragging) return;
+    const r=container.getBoundingClientRect();
+    const x=Math.max(0,Math.min(100,(e.clientX-r.left)/r.width*100));
+    const y=Math.max(0,Math.min(100,(e.clientY-r.top)/r.height*100));
+    el.style.left=x+"%"; el.style.top=y+"%";
+  };
+  el.onpointerup=()=>dragging=false;
+}
+
+function submitStep() {
+  const el=$("drag"), map=$("map"), r=map.getBoundingClientRect(), b=el.getBoundingClientRect();
+  const x=((b.left+b.width/2-r.left)/r.width)*100;
+  const y=((b.top+b.height/2-r.top)/r.height)*100;
+  state.answers.push({labelId:state.assignment.labels[state.index].id,text:state.assignment.labels[state.index].text,x,y});
+  state.index++;
+  if(state.index>=state.assignment.labels.length) finishTask(); else renderGame();
+}
+
+async function finishTask() {
+  clearInterval(state.timer);
+  const timeSpent=Math.max(0,Math.round((Date.now()-state.started)/1000));
+  const r=await fetch("/api/assignments/"+state.assignment.token+"/results",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({
+      firstName:state._fn,
+      lastName:state._ln,
+      email:state._em,
+      studentClass:state._cl,
+      answers:state.answers,timeSpent
+    })
+  });
+  const data=await r.json();
+  if(!r.ok) return alert(data.error||"Ошибка сохранения");
+  renderResult(data);
+}
+
+function renderResult(data) {
+  $("student").innerHTML=card(`
+    <div class="max-w-xl mx-auto text-center">
+      <div class="text-5xl mb-3">🎉</div>
+      <h2 class="text-2xl font-bold">Задание завершено</h2>
+      <div class="text-5xl font-black text-indigo-600 my-5">${data.score}/${data.total}</div>
+      <p class="text-slate-500">Время: ${formatSec(data.timeSpent)}</p>
+      <button onclick="showErrors(${JSON.stringify(data).replace(/"/g,'&quot;')})" class="mt-5 bg-indigo-600 text-white font-bold px-5 py-3 rounded-xl">Посмотреть ошибки</button>
+    </div>
+  `);
+}
+
+function showErrors(data) {
+  const a=state.assignment;
+  $("student").innerHTML=card(`
+    <h2 class="text-xl font-bold mb-4">Разбор ответов</h2>
+    <div class="flex justify-center"><div id="reviewMap" class="map-wrap border rounded-xl overflow-hidden"><img src="${a.mapData}"></div></div>
+  `);
+  const map=$("reviewMap");
+  data.answers.forEach(x=>{
+    const p=document.createElement("div");
+    p.className="pin text-white text-xs px-2 py-1 rounded shadow "+(x.isCorrect?"bg-emerald-600":"bg-red-600");
+    p.style.left=x.x+"%"; p.style.top=x.y+"%"; p.textContent=x.text; map.appendChild(p);
+  });
+  a.labels.forEach(x=>{
+    const p=document.createElement("div");
+    p.className="pin border-2 border-dashed border-emerald-500 bg-emerald-50 text-emerald-800 text-xs px-2 py-1 rounded";
+    p.style.left=x.x+"%"; p.style.top=x.y+"%"; p.textContent="✓ "+x.text; map.appendChild(p);
+  });
+}
+
+function renderTeacherLogin() {
+  $("teacher").innerHTML=card(`
+    <div class="max-w-md mx-auto">
+      <h2 class="text-2xl font-bold mb-4">Панель учителя</h2>
+      <input id="tp" type="password" class="w-full border rounded-xl px-4 py-3 mb-3" placeholder="Пароль">
+      <button onclick="teacherLogin()" class="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl">Войти</button>
+    </div>
+  `);
+}
+
+function teacherLogin() {
+  const p=$("tp").value;
+  fetch("/api/teacher/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:p})})
+    .then(r=>r.json().then(d=>({ok:r.ok,d})))
+    .then(x=>{if(!x.ok)return alert(x.d.error);state.password=p;renderTeacher();});
+}
+
+function renderTeacher() {
+  $("teacher").innerHTML=card(`
+    <div class="flex flex-wrap gap-3 items-center justify-between mb-5">
+      <div><h2 class="text-2xl font-bold">Конструктор задания</h2><p class="text-slate-500">Создайте задание и отправьте ученикам ссылку.</p></div>
+      <button onclick="loadResults()" class="bg-slate-800 text-white px-4 py-2 rounded-xl">Результаты</button>
+    </div>
+    <div class="grid lg:grid-cols-3 gap-5">
+      <div class="lg:col-span-2 space-y-4">
+        <input id="title" class="w-full border rounded-xl px-4 py-3" value="Контурная карта" placeholder="Название задания">
+        <div class="grid md:grid-cols-2 gap-3">
+          <input id="minutes" type="number" min="1" value="5" class="border rounded-xl px-4 py-3" placeholder="Минуты">
+          <input id="mapFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="border rounded-xl px-3 py-2">
+        </div>
+        <p class="text-sm text-slate-500">После загрузки карты кликайте по ней, чтобы добавить правильные точки.</p>
+        <div class="overflow-auto border rounded-xl p-2 bg-slate-50"><div id="teacherMap" class="map-wrap cursor-crosshair"></div></div>
+      </div>
+      <div>
+        <h3 class="font-bold mb-3">Контрольные точки</h3>
+        <div id="labels" class="space-y-2 max-h-96 overflow-auto"></div>
+        <button onclick="saveAssignment()" class="w-full mt-4 bg-emerald-600 text-white font-bold py-3 rounded-xl">💾 Сохранить и получить ссылку</button>
+        <div id="share" class="mt-4"></div>
+      </div>
+    </div>
+  `);
+  setupTeacherMap();
+}
+
+let teacher = {mapData:"",labels:[]};
+
+function setupTeacherMap() {
+  $("mapFile").onchange=e=>{
+    const f=e.target.files[0]; if(!f)return;
+    const rd=new FileReader(); rd.onload=ev=>{teacher.mapData=ev.target.result;drawTeacher();}; rd.readAsDataURL(f);
+  };
+  drawTeacher();
+}
+
+function drawTeacher() {
+  $("teacherMap").innerHTML=teacher.mapData?`<img src="${teacher.mapData}">`:`<div class="w-full h-72 grid place-items-center text-slate-400">Загрузите карту</div>`;
+  if(!teacher.mapData)return;
+  $("teacherMap").onclick=e=>{
+    if(e.target.tagName!=="IMG")return;
+    const r=$("teacherMap").getBoundingClientRect();
+    const x=(e.clientX-r.left)/r.width*100, y=(e.clientY-r.top)/r.height*100;
+    const text=prompt("Название точки:");
+    if(text&&text.trim()){teacher.labels.push({id:crypto.randomUUID(),text:text.trim(),x,y});drawTeacher();}
+  };
+  teacher.labels.forEach((l,i)=>{
+    const p=document.createElement("div"); p.className="pin bg-indigo-600 text-white text-xs px-2 py-1 rounded shadow"; p.style.left=l.x+"%";p.style.top=l.y+"%";p.textContent=l.text;p.title="Нажмите для удаления";p.onclick=e=>{e.stopPropagation();teacher.labels.splice(i,1);drawTeacher();};$("teacherMap").appendChild(p);
+  });
+  $("labels").innerHTML=teacher.labels.map((l,i)=>`<div class="flex justify-between gap-2 bg-slate-100 rounded-lg p-2 text-sm"><span>${i+1}. ${esc(l.text)}</span><button onclick="teacher.labels.splice(${i},1);drawTeacher()" class="text-red-600 font-bold">✕</button></div>`).join("") || `<p class="text-sm text-slate-400">Точек пока нет.</p>`;
+}
+
+async function saveAssignment() {
+  if(!teacher.mapData || !teacher.labels.length)return alert("Загрузите карту и добавьте точки.");
+  const fd=new FormData();
+  fd.append("teacherPassword",state.password);
+  fd.append("title",$("title").value);
+  fd.append("timeLimit",$("minutes").value);
+  fd.append("labels",JSON.stringify(teacher.labels));
+  fd.append("mapData",teacher.mapData);
+  const r=await fetch("/api/assignments",{method:"POST",body:fd});
+  const d=await r.json();
+  if(!r.ok)return alert(d.error||"Ошибка");
+  $("share").innerHTML=`<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3"><b>Ссылка для учеников:</b><input readonly class="w-full mt-2 border rounded-lg px-2 py-2 text-sm" value="${d.shareUrl}" onclick="this.select()"><button onclick="navigator.clipboard.writeText('${d.shareUrl}')" class="mt-2 bg-indigo-600 text-white px-3 py-2 rounded-lg">Скопировать</button></div>`;
+}
+
+async function loadResults() {
+  const r=await fetch("/api/results?password="+encodeURIComponent(state.password));
+  const rows=await r.json();
+  if(!r.ok)return alert(rows.error||"Ошибка");
+  $("teacher").innerHTML=card(`
+    <div class="flex justify-between items-center mb-4"><h2 class="text-2xl font-bold">Результаты учеников</h2><button onclick="renderTeacher()" class="bg-indigo-600 text-white px-4 py-2 rounded-xl">← Конструктор</button></div>
+    <div class="overflow-auto"><table class="w-full text-sm border-collapse"><thead><tr class="bg-slate-100"><th class="p-3 border text-left">Ученик</th><th class="p-3 border">Класс</th><th class="p-3 border">Задание</th><th class="p-3 border">Баллы</th><th class="p-3 border">Время</th><th class="p-3 border">Дата</th></tr></thead><tbody>
+    ${rows.map(x=>`<tr><td class="p-3 border">${esc(x.first_name)} ${esc(x.last_name)}<br><span class="text-slate-400">${esc(x.email)}</span></td><td class="p-3 border">${esc(x.student_class)}</td><td class="p-3 border">${esc(x.title)}</td><td class="p-3 border font-bold">${x.score}/${x.total}</td><td class="p-3 border">${formatSec(x.time_spent)}</td><td class="p-3 border">${new Date(x.created_at).toLocaleString("ru-RU")}</td></tr>`).join("")}
+    </tbody></table></div>
+  `);
+}
+
+function esc(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[m]));}
+function formatSec(s){s=Number(s)||0;return Math.floor(s/60)+" мин "+(s%60)+" сек";}
+
+show(location.pathname.startsWith("/task/") ? "student" : "student");
+</script>
+</body>
+</html>
